@@ -4,6 +4,8 @@
     "driver": "auto"
   },
   "agent_source": "hooks",
+  "codex_stats": true,
+  "home_weather": {"name": "서울시청", "latitude": 37.5663, "longitude": 126.9779},
   "herdr_sessions": true,
   "osc7501": true,
   "hooks": {
@@ -13,27 +15,12 @@
   },
   "machines": [
     {
-      "name": "MacBook",
+      "name": "Windows PC",
       "ssh": null,
-      "mole": true
-    },
-    {
-      "name": "Studio",
-      "ssh": "studio-host",
-      "mole": true
-    },
-    {
-      "name": "Mini",
-      "ssh": "user@mini-host",
       "mole": false
     }
   ],
-  "external_drives": [
-    {
-      "volume": "My Book",
-      "machine": "Studio"
-    }
-  ],
+  "external_drives": [],
   "studio": {
     "enabled": false,
     "host": "studio-host",
@@ -81,7 +68,7 @@
       "소프트웨어"
     ]
   },
-  "screensaver_min": 10,
+  "screensaver_min": 0,
   "screensaver_scene": "aqua",
   "aquarium_fish": 14,
   "sound": {"enabled": false, "volume": 0.6},

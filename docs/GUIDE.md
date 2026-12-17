@@ -1,7 +1,7 @@
 # agentdeck 사용 가이드
 
 처음 쓰는 분도 따라 할 수 있게 **준비 → 설치 → 기능별 설정** 순서로 정리했어요.
-모든 기능을 다 켤 필요는 없어요. **LLM 한도와 뽀모도로는 설치만 하면 바로 동작**하고, 나머지는 필요한 것만 골라서 켜면 됩니다.
+이 포크의 기본 페이지는 **요약 → Codex → 작업 현황 → 내 PC → 어항**이에요. 아래의 원본 기능 설명 중 뽀모도로, 주식, 게임, 발표, 바로가기는 이 구성에서 제외했어요.
 
 [English](GUIDE.en.md) · [README로 돌아가기](../README.md)
 
@@ -59,7 +59,7 @@ brew install python git
 ### 2-2. 내려받고 설치하기
 
 ```bash
-git clone https://github.com/jakeparkcolde/agentdeck.git
+git clone https://github.com/cafealpa/agentdeck.git
 cd agentdeck
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -96,7 +96,7 @@ Windows 10/11에서도 돌아가요 (D200H로 확인). 같은 장치를 맥과 W
 PowerShell에서:
 
 ```powershell
-git clone https://github.com/jakeparkcolde/agentdeck.git
+git clone https://github.com/cafealpa/agentdeck.git
 cd agentdeck
 py -3 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
@@ -144,9 +144,9 @@ Windows에서 달라지는 점:
 | ◀ / ▶ | 이전 / 다음 페이지 | — |
 | 가운데 | **홈**(바로가기)으로 가고 바로 새로고침 | 화면 밝기 변경 (20 → 50 → 80 → 100) |
 
-**켜질 때 인트로와 홈**: 대시보드가 켜지면 약 3초 동안 칸들이 물결처럼 켜지고 한 칸에 한 글자씩 **AGENT / DECK** 로고가 나온 뒤(아무 칸이나 누르면 건너뜀) **홈**이 나와요. 홈의 10칸은 각 페이지로 가는 **바로가기**이고, 넓은 칸에는 **업데이트 내용**(지난번 이후 새로 바뀐 것, 누르면 다음 목록)이 보여요.
+홈의 넓은 칸은 [Open-Meteo](https://open-meteo.com/)에서 현재 날씨를 10분마다 받아와요. 누르면 바로 갱신해요. 예시 위치는 서울시청이에요. `config.json`의 `home_weather`에서 `name`, `latitude`, `longitude`를 원하는 지역으로 바꾸세요.
 
-**업데이트**: 하루 한 번 GitHub에 새 버전이 있는지 확인해서, 있으면 시계와 홈 넓은 칸에 **"새 버전 N"**이 떠요. 홈이나 시계가 보이는 페이지에서 **넓은 칸을 2초 동안 누르고 있으면** 새 버전을 받고(필요하면 패키지도 설치) 대시보드가 다시 켜져요. 내 컴퓨터에서 고친 파일과 겹치면 업데이트하지 않고 알려만 줘요(직접 고친 내용은 지우지 않음).
+업데이트가 있으면 1·2·4페이지의 시계에 **새 버전**이 표시돼요. 시계를 2초 동안 누르면 업데이트를 시작해요.
 
 **색의 의미**는 모든 페이지에서 같아요.
 
@@ -168,7 +168,9 @@ Windows에서 달라지는 점:
 - **Claude · Codex · agy**의 남은 한도를 5시간 기준과 주간 기준으로 보여줘요. 큰 숫자는 둘 중 **더 빠듯한 쪽**이에요.
 - **페이스**: 한도를 시간보다 빨리 쓰고 있는지 알려줘요. 예를 들어 주간 한도의 50%를 썼는데 일주일 중 30%밖에 안 지났다면 "과속"이에요.
 - **지금 쓰기 좋은**: 가장 여유 있는 LLM을 추천해요.
-- **2페이지**는 같은 정보를 표처럼 보여줘요. 열은 LLM, 윗줄은 5시간, 아랫줄은 주간이에요. 켜 두면 그 뒤 열에 [Flow · Higgsfield 크레딧](#410-flow--higgsfield-크레딧-선택)도 나와요.
+- **Codex 전용 2페이지**는 `config.json`에 `"codex_stats": true`를 설정하면 열려요. 윗줄에서 계정의 주간 잔여 한도, 초기화 시각, 사용 속도와 예상 소진 시각을 확인하고, 아무 윗칸이나 눌러 갱신할 수 있어요. 소진 예상은 이번 주기 평균 속도가 이어진다고 가정해요. 5시간 한도가 있으면 마지막 칸에 표시해요.
+- 아랫줄은 이 PC의 Codex 세션 로그에서 오늘 자정 이후와 최근 7일간의 토큰을 집계해요. 오늘 입력에는 재사용한 캐시가, 출력에는 추론이 포함돼요. K는 천, M은 백만 단위예요. 칸을 누르면 정확한 개수가 시계 자리에 5초간 나와요.
+- `"codex_stats": false`로 설정하면 2페이지에 LLM별 5시간·주간 한도와 선택한 [Flow · Higgsfield 크레딧](#410-flow--higgsfield-크레딧-선택)이 나와요.
 - **안 쓰는 서비스는 칸이 빠져요.** Codex 폴더(`~/.codex`)가 없거나 `agy` 설정이 없으면 그 열을 빼고 앞으로 당겨요. Claude만 써도 화면이 비어 보이지 않아요.
 
 **켜는 방법**
@@ -264,6 +266,8 @@ python3 scripts/install-hooks.py --codex   # Codex도 함께 (기존 notify 설�
 - 켜는 방법: `studio.host`(워크트리가 있는 컴퓨터)와 `studio.worktree_globs`(찾을 경로)를 설정하세요. 정리 요청은 그 저장소 폴더에서 떠 있는 에이전트 → `studio.cleanup_lead`(이름, 기본 `worktree-lead-claude`) → `studio.lead_pane` 순서로 살아 있는 세션에 가요. 모두 닫혀 있으면 그 저장소에서 새 Claude Code 세션을 띄워 맡겨요. 이 기능은 지금 Herdr가 필요해요.
 
 ### 4.4 머신과 기기 상세 (4페이지)
+
+Windows에서 로컬 PC 한 대만 설정하면 CPU, 메모리, 가동 시간, 저장소 설정과 휴지통이 표시돼요. 아랫줄에서 드라이브를 누르면 탐색기가 열려요. 아래는 여러 기기를 등록했을 때의 화면이에요.
 
 <img src="images/page4-machines.png" width="560">
 
@@ -363,8 +367,8 @@ python3 scripts/install-hooks.py --codex   # Codex도 함께 (기존 notify 설�
 | 아무 칸 **짧게** | 장면마다 다른 동작 (위 표) |
 | 아무 칸 **길게** | 직접 들어왔으면 **고르기 화면**으로, 화면보호기로 켜졌으면 원래 보던 화면으로 |
 
-- ▶로 8페이지에 오면 바로 켜지고, **아무것도 누르지 않은 채 10분**이 지나면 화면보호기로 자동으로 켜져요. 시간은 `config.json`의 `"screensaver_min"`으로 바꾸고, `0`이면 자동 실행을 꺼요.
-- 화면보호기 중에 **에이전트 알림이나 뽀모도로 종료**가 생기면 자동으로 해당 페이지로 돌아가요.
+- 홈 **10번 어항**에서 물멍·불멍·비멍·바다 중 원하는 장면을 선택해요.
+- 화면보호기 자동 실행은 기본으로 꺼져 있어요. `config.json`의 `screensaver_min`에 대기 시간을 분 단위로 설정하면 자동으로 켜져요.
 - 1초에 5번 화면을 바꿔요. 한 장면이 약 11KB라 장치에 부담이 적어요.
 
 ### 4.9 알리 택배 도착 예상 (선택)

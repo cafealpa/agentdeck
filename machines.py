@@ -14,8 +14,9 @@ from config import EXTERNAL_DRIVES_CFG, MACHINES_CFG
 # 외장 드라이브: (볼륨 이름, 연결된 컴퓨터 표시 이름) — 분리되면 경고 (config.json)
 EXTERNAL_DRIVES: list[tuple[str, str]] = [(d["volume"], d["machine"]) for d in EXTERNAL_DRIVES_CFG]
 
-# (표시 이름, ssh 대상 — None 이면 이 맥) (config.json)
+# (표시 이름, ssh 대상 — None 이면 이 컴퓨터) (config.json)
 MACHINES: list[tuple[str, str | None]] = [(m["name"], m.get("ssh")) for m in MACHINES_CFG]
+WINDOWS_PC = platform_compat.IS_WINDOWS and len(MACHINES) == 1 and MACHINES[0][1] is None
 
 PROBE = r'''
 ncpu=$(sysctl -n hw.ncpu); mem=$(sysctl -n hw.memsize)
@@ -49,6 +50,7 @@ class Volume:
     mounted: bool
     total_gb: float = 0.0
     free_gb: float = 0.0
+    root: str = ""  # Windows 드라이브 경로
 
     @property
     def used_pct(self) -> float:
@@ -77,12 +79,15 @@ def _probe(name: str, target: str | None) -> MachineStat:
         disk_used=(1 - avail / total) * 100 if total else 0.0,
         disk_free_gb=avail / 1024**2,
         uptime_days=(time.time() - d["boot"]) / 86400,
-        volumes=[Volume(v["name"], name, True, v["total_kb"] / 1024**2, v["avail_kb"] / 1024**2)
+        volumes=[Volume(v["name"], name, True, v["total_kb"] / 1024**2, v["avail_kb"] / 1024**2,
+                        root=v.get("root", ""))
                  for v in d.get("volumes", [])],
     )
 
 
 def machine_stats(pool: ThreadPoolExecutor | None = None) -> list[MachineStat]:
+    if pool is None and len(MACHINES) == 1:
+        return [_probe(*MACHINES[0])]
     own = pool is None
     pool = pool or ThreadPoolExecutor(len(MACHINES))
     try:

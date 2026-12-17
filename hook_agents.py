@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import threading
+from uuid import UUID
 
 import osc_providers
 import platform_compat
@@ -277,9 +278,15 @@ def state(hosts: list[str | None]) -> StudioState:
             name = f"{name} · {d.get('host', d['_ssh'])}"
         ws = groups.setdefault(name, Workspace(name, space_id=None))
         term = f"{d.get('_ssh') or 'local'}:{d['id']}"
+        token = d.get("alert_token")
+        if not token and local and d.get("platform") == "win32" and d.get("agent") == "codex" and d.get("status") == "done":
+            # 같은 채팅에서 다음 응답이 끝나면 새 완료 알림으로 표시한다.
+            token = f"{term}:{d.get('turn_id') or d.get('updated', 0)}"
         sessions[term] = d
         ws.add(term, d.get("agent"), d.get("status"), bool(d.get("top", True)),
-               alert_token=str(d.get("alert_token") or ""))
+               alert_token=str(token or ""))
+    for ws in groups.values():
+        ws.done_terms.sort(key=lambda term: sessions[term].get("updated", 0), reverse=True)
     with _session_lock:
         _sessions = sessions
         _prune_tab_ids()
@@ -307,6 +314,9 @@ def focus_session(term: str) -> bool:
     if addr and "/" not in addr and not _other_app(d):
         return remote_herdr.focus_terminal(addr)
     if d.get("platform") == "win32":
+        url = codex_chat_url(term)
+        if url:
+            return platform_compat.open_target(url)
         return _focus_windows(d, term)
     bundle, tty, cwd = d.get("bundle", ""), d.get("tty", ""), d.get("cwd", "")
     dev = f"/dev/{tty}" if tty and tty not in ("??", "-") else ""
@@ -486,6 +496,22 @@ def _window_app(pid: int) -> tuple[int, str]:
         return app_pid, app
     except Exception:
         return 0, ""
+
+
+def codex_chat_url(term: str) -> str | None:
+    d = _sessions.get(term)
+    if not d or d.get("_ssh") is not None or d.get("platform") != "win32" or d.get("agent") != "codex":
+        return None
+    try:
+        thread_id = UUID(str(d.get("thread_id", d.get("session", ""))))
+    except ValueError:
+        return None
+    app = d.get("app")
+    if not app and not d.get("app_pid") and d.get("pid"):
+        _, app = _window_app(int(d["pid"]))
+    if app not in ("chatgpt", "codex"):
+        return None
+    return f"codex://threads/{thread_id}"
 
 
 def _focus_windows(d: dict, term: str = "") -> bool:

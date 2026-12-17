@@ -12,11 +12,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 import clock
 from d200 import FONT_PATH, ICON, Button, render_icon
-from dashboard import collect_llms
+from dashboard import CODEX_STATS, collect_llms
 from drivers.base import split_wide_png
 from drivers.mirabox import MIRABOX_PROFILES
-from pages import nav, page_grid, page_studio, page_summary
+from pages import nav, page_codex, page_grid, page_studio, page_summary
 from remote_herdr import TOWER_SPACE, studio_state
+from usage import codex_usage
 
 KEY_SIZES = {"d200": ICON, "elgato": 72, "mirabox": MIRABOX_PROFILES["293s"].key_size[0]}
 
@@ -62,13 +63,14 @@ def main(argv: list[str] | None = None) -> None:
     args.output.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)
+    log = codex_usage() if CODEX_STATS else None
     with ThreadPoolExecutor(4) as pool:
-        llms = collect_llms(pool)
+        llms = collect_llms(pool, log)
     studio = studio_state()
     row = [workspace for workspace in studio.workspaces if workspace.name != TOWER_SPACE]
     pages = (
         ("1 · 요약", page_summary(llms, studio, now)),
-        ("2 · 한도 그리드", page_grid(llms, now)),
+        ("2 · Codex", page_codex(llms, log, now)) if CODEX_STATS else ("2 · 한도 그리드", page_grid(llms, now)),
         ("3 · 스튜디오 (Herdr 실데이터)", page_studio(studio, False, row)),
     )
     for page, (title, buttons) in enumerate(pages, start=1):

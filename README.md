@@ -11,14 +11,15 @@
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-6b8f71?style=flat-square" alt="PRs welcome"></a>
 </p>
 
-**AI 에이전트, LLM 한도, 맥 상태를 책상 위 13개의 버튼으로.**<br>
-Ulanzi D200을 공식 앱 없이 직접 제어하는 macOS 대시보드
+**Ulanzi D200용 Windows · Codex 대시보드**<br>
+[원본 AgentDeck](https://github.com/jakeparkcolde/agentdeck)을 Windows와 Codex에 맞게 수정한 포크입니다.
 
 [English](README.en.md) · [日本語](README.ja.md) · [中文](README.zh-CN.md) · [사용 가이드](docs/GUIDE.md) · [기능](#-기능) · [빠른 시작](#-빠른-시작) · [기여하기](#-기여하기)
 
-<br>
+홈에서 1번 요약, 2번 Codex 통계, 3번 작업 현황, 4번 내 PC, 10번 어항을 선택할 수 있습니다.<br>
+홈의 날씨 위치는 `config.json`의 `home_weather`에서 설정합니다. [Windows 설치 가이드](docs/GUIDE.md)
 
-<img src="docs/images/hero.gif" alt="데모" width="85%">
+<img src="docs/images/hero.gif" alt="원본 AgentDeck 데모" width="85%">
 
 <a href="docs/video/agentdeck-intro.mp4"><img src="docs/images/intro-poster.png" alt="▶ 소개 영상 40초 (소리 있음) — 눌러서 보기" width="85%"></a><br>
 <sub>▶ 소개 영상 40초 (소리 있음) — 눌러서 보기</sub>
@@ -153,7 +154,7 @@ git 워크트리를 **방치 · 정리 가능 · 오래됨 · 작업 중**으로
 ## 🚀 빠른 시작
 
 ```bash
-git clone https://github.com/jakeparkcolde/agentdeck.git
+git clone https://github.com/cafealpa/agentdeck.git
 cd agentdeck
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp config.example.json config.json

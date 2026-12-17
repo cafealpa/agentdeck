@@ -1,6 +1,6 @@
 """D200 LLM 한도 + 에이전트 스튜디오 현황 대시보드 (페이지 넘김).
 
-페이지: 1 요약 / 2 한도 그리드 / 3 스튜디오(Herdr)
+페이지: 1 요약 / 2 Codex 통계 또는 한도 그리드 / 3 스튜디오(Herdr)
 하단 줄: [◀ 이전][갱신 · 길게 누르면 밝기][다음 ▶] + 오른쪽 넓은 칸 시계
 
 실행: .venv/bin/python dashboard.py
@@ -15,17 +15,17 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from clock import render_clock, render_market, render_message, render_timer, render_worktree_summary
+from clock import render_clock, render_message, render_worktree_summary
 from d200 import SMALL_BACKGROUND, Button, InputEvent
 from drivers import open_deck
-from machines import MachineStat, machine_stats
-from pages import (LLM, Limit, color_for, nav, nav_device, nav_worktrees, page_device, page_grid, page_machines,
-                   page_pomodoro, page_market, page_studio, page_summary, page_worktrees, pct)
-import market
+from machines import MACHINES, WINDOWS_PC, MachineStat, machine_stats
+from pages import (LLM, Limit, codex_token_rows, color_for, nav, nav_device, nav_worktrees, page_codex,
+                   page_device, page_grid, page_machines, page_studio, page_summary, page_windows_pc, page_worktrees, pct)
 from aquarium import Aquarium
-from games import Games
 
 from config import AGENT_SOURCE, CFG
+from hook_agents import codex_chat_url
+from platform_compat import open_target
 from i18n import t
 import hook_agents
 import platform_compat
@@ -33,46 +33,55 @@ import parcels
 import parcels_import
 import web_credits
 import updater
-import present
-import shortcuts
+import weather
 import intro
 from sfx import ambient, play
 from fireplace import Fireplace
 from scenes import Beach, Rain
 from mole import MOLE_HOSTS, dryrun_info, empty_trash, mole_status, refresh_dryrun, run_clean, run_purge, trash_info
-from machines import MACHINES
 from worktrees import Worktree, ask_tower, open_in_herdr, remove_worktree, worktrees
-from pomodoro import PRESETS, Pomodoro, notify_done
 from remote_agy import HOST as AGY_HOST
 from remote_agy import agy_quota
 import remote_agy
 from remote_herdr import (TOWER_SPACE, StudioState, TowerMeta, Workspace, alert_keys, alert_keys_for_terms, apply_ack,
                           focus, studio_state, tower_meta, tower_split, unzoom_pane, zoom_pane)
-from usage import claude_usage, codex_live, codex_usage
+from usage import CodexUsage, claude_usage, codex_live, codex_usage
 
 REFRESH_SEC = 30
 BRIGHTNESS_STEPS = [20, 50, 80, 100]
 LONG_PRESS = 0.8
 W5, WEEK = timedelta(hours=5), timedelta(days=7)
-HOME_PAGE = 0  # 홈: 페이지 바로가기 + 업데이트 내용 (켜질 때 인트로 뒤, 가운데 버튼 짧게)
-CLOCK_PAGES = (HOME_PAGE, 1, 2, 4)  # 넓은 칸이 시계인 페이지 (업데이트 단추 역할도 함)
+HOME_PAGE = 0
+CLOCK_PAGES = (1, 2, 4)  # 시계 칸을 길게 누르면 업데이트
+HOME_WEATHER = CFG.get("home_weather")
+CODEX_STATS = CFG.get("codex_stats", False)
 PARCELS_ON = bool((CFG.get("parcels") or {}).get("enabled"))  # 택배(해외 직구) 도착 예상 페이지
 # 웹으로만 보이는 크레딧 (한도 표에서 LLM 다음 열): 이름, 색
 WEB_CREDITS = [(k, n, c) for k, n, c in (("flow", "FLOW", "#4285f4"), ("higgsfield", "HIGGS", "#c6f432"))
                if (CFG.get(k) or {}).get("enabled")]
-PAGES = 9 if PARCELS_ON else 8
-GAME_PAGE = 7  # 게임: 두더지 잡기 · 순서 기억
-PARCEL_PAGE = 8 if PARCELS_ON else -1  # 택배 (게임 다음)
-AQUA_PAGE = PAGES  # 어항 (넘김 순서 마지막, 화면보호기로도 사용)
-GAME_TICK = 0.05
+PARCEL_PAGE = 8
+SCENE_PICKER_PAGE = 10
+AQUA_PAGE = 20  # 선택한 장면 재생 · 자동 화면보호기
+
+# 홈의 물리 버튼 번호를 페이지 번호로 쓴다. 비어 있는 칸은 화살표로도 건너뛴다.
+HOME_ITEMS = {
+    1: ("요약", "한도·작업", "chart", "#7aa2f7"),
+    2: ("Codex", t("사용 통계", "Usage"), "codex", "#73daca") if CODEX_STATS else ("한도", "LLM 상세", "hourglass", "#bb9af7"),
+    3: ("작업 현황", "에이전트", "robot", "#9ece6a"),
+    4: (t("내 PC", "This PC") if WINDOWS_PC else "머신", "CPU·디스크", "computer", "#73daca"),
+    SCENE_PICKER_PAGE: ("어항", "물멍 · 불멍 · 비 · 바다", "fish", "#7dcfff"),
+}
+if PARCELS_ON:
+    HOME_ITEMS[PARCEL_PAGE] = ("택배", "도착 예상", "parcel", "#ff9e64")
+PAGE_ORDER = sorted(HOME_ITEMS)
+PAGES = PAGE_ORDER[-1]
 AQUA_FPS = 5
 WT_PAGE = 16  # 워크트리: 작업 현황 넓은 칸에서 들어가는 하위 페이지 (넘김 순서 밖)
-PRES_PAGE = 18  # 발표 모드: 홈 바로가기로 들어가는 하위 페이지 (넘김 순서 밖)
-SHORT_PAGE = 19  # 바로가기(포트폴리오): config.json 의 shortcuts 목록 (넘김 순서 밖)
 DEV_PAGE = 17  # 기기 상세: 머신 페이지에서 컴퓨터를 눌러 들어가는 하위 페이지
 WT_POLL_SEC = 60
 ARM_SEC = 10  # 길게 한 번 누른 뒤 확인 대기 시간
 MACHINE_POLL_SEC = 60
+PC_POLL_SEC = 5
 STUDIO_POLL_SEC = 5
 REPEAT_WINDOW = 30  # 같은 칸 반복 누름으로 보는 시간(초)
 # Windows · 훅 방식: 깜빡이는 세션의 Windows Terminal 탭을 맨 앞에서 보고 있으면 확인한 것으로 친다 (config "seen_ack": false 로 끔)
@@ -99,12 +108,12 @@ def _agy_label(name: str) -> str:
     return "".join(c for c in name if c.isascii() and c.isalnum())[:4].upper() or "GRP"
 
 
-def collect_llms(pool: ThreadPoolExecutor) -> list[LLM]:
+def collect_llms(pool: ThreadPoolExecutor, codex_log: CodexUsage | None = None) -> list[LLM]:
     """Claude(statusline 스냅샷), Codex(실시간), agy(config 의 agy.host) 한도를 모은다."""
     f_codex = pool.submit(codex_live)
     f_agy = pool.submit(agy_quota)
     cu = claude_usage()
-    xu = f_codex.result() or codex_usage()
+    xu = f_codex.result() or codex_log or codex_usage()
     ag = f_agy.result()
 
     def lim(used, reset, win):
@@ -113,9 +122,11 @@ def collect_llms(pool: ThreadPoolExecutor) -> list[LLM]:
     claude = LLM("CLAUDE", "#d97757",
                  five=lim(cu.five_hour.used_percent, cu.five_hour.resets_at, W5),
                  week=lim(cu.seven_day.used_percent, cu.seven_day.resets_at, WEEK))
-    codex = LLM("CODEX", "#10a37f", week=lim(xu.primary.used_percent, xu.primary.resets_at, WEEK))
-    if xu.secondary.used_percent is not None:
-        codex.five = lim(xu.secondary.used_percent, xu.secondary.resets_at, W5)
+    # 주간 단독 계정과 5시간·주간을 모두 제공하는 계정은 primary의 기간이 다르다.
+    five, week = (xu.primary, xu.secondary) if xu.primary_window_min == 300 else (xu.secondary, xu.primary)
+    codex = LLM("CODEX", "#10a37f", week=lim(week.used_percent, week.resets_at, WEEK))
+    if five.used_percent is not None:
+        codex.five = lim(five.used_percent, five.resets_at, W5)
     out = [claude]
     if Path(f"{Path.home()}/.codex").exists():  # Codex 를 한 번도 안 쓴 맥이면 칸을 빼고 앞으로 당긴다
         out.append(codex)
@@ -174,6 +185,7 @@ class Dashboard:
         self.page = 1
         self.brightness_idx = 2
         self.llms: list[LLM] = []
+        self.codex_log: CodexUsage | None = None
         self.studio = StudioState(False, [])
         self._studio_poll: Future | None = None
         self.pressed_at: dict[int, float] = {}
@@ -184,6 +196,8 @@ class Dashboard:
         self.blink_on = False
         self.machines: list[MachineStat] = []
         self.machines_at = 0.0
+        self.pc_targets: dict[int, str] = {}
+        self.pc_poll: Future | None = None
         self._studio_lock = threading.RLock()
         self.raw_studio = StudioState(False, [])  # Herdr 원본 상태
         self.acked: set[tuple[str, str]] = set()  # 눌러서 확인한 알림 (터미널, 상태)
@@ -193,8 +207,6 @@ class Dashboard:
         self.row_lock_until = 0.0
         self.tower_meta = TowerMeta({}, {})
         self.zoomed_pane: str | None = None  # 대시보드가 확대해 둔 총괄 pane
-        self.pomo = Pomodoro.load()
-        self.market_view = 0  # market.VIEWS 순서
         self.aquarium = Aquarium(int(CFG.get("aquarium_fish", 14)))  # 물고기 수 (config)
         self.fireplace = Fireplace()
         self.rain = Rain()
@@ -204,31 +216,22 @@ class Dashboard:
         self.scene_kind = self.saver_cfg if self.saver_cfg in ("aqua", "fire", "rain", "beach") else "aqua"
         self.aqua_thread: threading.Thread | None = None
         self.aqua_entered = 0.0
-        self.games = Games()
         self.intro_on = False  # 시작 인트로 재생 중
         self.intro_skip = False
-        self.home_notes: list[str] = []
-        self.home_fresh = False
-        self.home_note_page = 0
-        self.home_extra: list[tuple[int, str, str, str, str]] = []
-        self.home_more = False  # 홈 바로가기가 10개를 넘으면 둘째 화면
-        self.pres = present.Presenter()
-        self.pres_app = ""  # 발표 화면에 보여줄 맨 앞 앱 이름
-        self.home_pick = False  # 홈에서 어항을 눌렀을 때: 물멍/불멍 고르기  # 선택 기능이 홈에 추가하는 바로가기
+        self.weather: weather.Conditions | None = None
+        self.weather_poll: Future | None = None
+        self.weather_due = 0.0
+        self.weather_failed = False
         self.parcels: list = []  # 택배 목록 (parcels.Parcel)
         self.parcels_at = 0.0
         self.parcels_import_at = time.time()  # 켜자마자 가져오지는 않음 (3시간 뒤부터)
         self.credits_at = 0.0
         self.parcel_sel: int | None = None  # 고른 택배 (넓은 칸에 이동 기록)
         self.parcel_off = 0  # 9개 넘으면 넘겨 보기
-        self.game_thread: threading.Thread | None = None
-        self.game_handled: set[int] = set()  # 누를 때 이미 처리한 칸 (뗄 때 무시)
+        self.intro_buttons: set[int] = set()  # 인트로를 건너뛴 버튼은 뗄 때 무시
         self.saver_from: int | None = None  # 화면보호기로 들어오기 전 페이지 (None 이면 직접 들어옴)
         self.last_input = time.time()
         self.saver_sec = float(CFG.get("screensaver_min", 10)) * 60  # 0 이면 화면보호기 끔
-        self.market_quotes = None
-        self.market_idx: list = []
-        self.market_breadth = (0, 0)
         self.wts: list[Worktree] | None = []
         self.wts_at = 0.0
         self.wt_armed: tuple[str, str, float] | None = None  # (경로, remove|ask, 만료 시각)
@@ -246,7 +249,7 @@ class Dashboard:
     def on_reconnect(self) -> None:
         """장치가 (다시) 연결됨: 누르던 칸 기록을 버리고 지금 화면을 새로 그린다."""
         self.pressed_at.clear()
-        self.game_handled.clear()
+        self.intro_buttons.clear()
         self.last_input = time.time()  # 꽂자마자 화면보호기로 가지 않게
         self.pool.submit(self.render)
 
@@ -258,32 +261,19 @@ class Dashboard:
             self.pressed_at[ev.index] = time.time()
             if self.intro_on:  # 인트로: 아무 칸 = 건너뛰기
                 self.intro_skip = True
-                self.game_handled.add(ev.index)
+                self.intro_buttons.add(ev.index)
                 return
             if ev.index >= 13 and self.page in CLOCK_PAGES and updater.status()["behind"]:
                 # 새 버전: 넓은 칸을 계속 누르고 있으면 업데이트 (떼면 취소)
-                t = self.pressed_at[ev.index]
-                threading.Timer(updater.HOLD_SEC, self.update_if_held, (ev.index, t)).start()
-            if self.page == GAME_PAGE and (ev.index < 10 or ev.index >= 13 or self.games.fullscreen):  # 게임은 누르는 순간 처리
-                # (화면 전체 연출 중엔 아래 줄 버튼도 게임 화면이라 페이지 넘김을 막는다)
-                self.last_input = time.time()
-                self.game_handled.add(ev.index)
-                self.games.press(ev.index)
-                self.ensure_game_loop()
-                self.render_game()
+                pressed_at = self.pressed_at[ev.index]
+                threading.Timer(updater.HOLD_SEC, self.update_if_held, (ev.index, pressed_at)).start()
             return
         if ev.action != "release":
             return
         held = time.time() - self.pressed_at.pop(ev.index, time.time())
         self.last_input = time.time()
-        if ev.index in self.game_handled:
-            self.game_handled.discard(ev.index)
-            return
-        if self.page == GAME_PAGE and ev.index in (10, 12):
-            self.games.menu()  # 페이지를 떠나면 게임은 메뉴로
-        if self.page == GAME_PAGE and ev.index == 11 and held < LONG_PRESS and self.games.mode != "menu":
-            self.games.menu()  # 게임 중 가운데 짧게 = 메뉴로
-            self.render()
+        if ev.index in self.intro_buttons:
+            self.intro_buttons.discard(ev.index)
             return
         if self.page == AQUA_PAGE:  # 어항: 짧게 = 먹이, 길게 = 나가기
             if held >= LONG_PRESS:
@@ -300,22 +290,21 @@ class Dashboard:
             self.render()
         elif self.page == DEV_PAGE and ev.index < 10:
             self.on_device_press(ev.index, held)
-        elif self.page == 4 and ev.index < 10 and ev.index % 5 < 4:  # 머신 페이지 컴퓨터 칸 → 기기 상세
-            self.open_device(ev.index % 5)
+        elif self.page == 4 and ev.index < 10:
+            if WINDOWS_PC:
+                target = self.pc_targets.get(ev.index)
+                if target and not open_target(target):
+                    self.toast("Windows", [t("열 수 없어요", "Could not open")], "#f7768e", 3)
+            elif ev.index % 5 < min(4, len(MACHINES)):
+                self.open_device(ev.index % 5)
         elif self.page == WT_PAGE and ev.index in (10, 12):  # 워크트리 → 뒤로(작업 현황) / 다음(머신)
-            self.page = 3 if ev.index == 10 else 4
-            self.render()
-        elif self.page == PRES_PAGE and ev.index in (10, 12):  # 발표 화면 ◀ ▶ = 홈으로 (발표는 계속)
-            self.go_page(HOME_PAGE)
-        elif self.page == PRES_PAGE and (ev.index < 10 or ev.index >= 13):
-            present.press(self.pres, ev.index, held, LONG_PRESS, on_uploaded=lambda ok, text: self.render())
-            self.pres_app = present.front_app() if ev.index in (0, 1, 2) else self.pres_app
-            self.render()
-        elif self.page == SHORT_PAGE and ev.index in (10, 12):  # 바로가기 ◀ ▶ = 홈으로
-            self.go_page(HOME_PAGE)
-        elif self.page == SHORT_PAGE and (ev.index < 10 or ev.index >= 13):
-            if shortcuts.press(ev.index):
-                self.render()
+            self.go_page(3 if ev.index == 10 else 4)
+        elif self.page == 2 and CODEX_STATS and ev.index < 10:
+            if ev.index < 5:
+                self.fetch_now.set()
+            elif self.codex_log:
+                label, count, _ = codex_token_rows(self.codex_log)[ev.index - 5]
+                self.toast(label, [f"{count:,} " + t("토큰", "tokens"), t("이 PC의 Codex 기록", "Local Codex logs")], "#7dcfff", 5)
         elif self.page in (1, 2) and held >= LONG_PRESS and self.login_llm(ev.index):
             # 로그인이 풀린 LLM 칸 길게: 터미널을 열어 사용자가 직접 로그인
             if remote_agy.via_collector:  # 수집기는 그 컴퓨터의 평소 로그인을 쓴다: SSH 로그인으로는 안 풀림
@@ -323,22 +312,12 @@ class Dashboard:
             else:
                 ok = remote_agy.open_login()
                 self.toast("AGY", ["터미널에서 로그인", "끝나면 agy 종료"] if ok else ["터미널을 못 열었어요"], "#7aa2f7", 6)
-        elif ev.index == 10:
-            self.page = PAGES if self.page in (HOME_PAGE, 1) else self.page - 1
-            if self.page == AQUA_PAGE:
-                self.enter_aquarium(saver=False)
-                return
-            self.render()
-            if self.page == 6:
-                self.pool.submit(self.refresh_market)
-        elif ev.index == 12:
-            self.page = 1 if self.page == PAGES else self.page + 1
-            if self.page == AQUA_PAGE:
-                self.enter_aquarium(saver=False)
-                return
-            self.render()
-            if self.page == 6:
-                self.pool.submit(self.refresh_market)
+        elif ev.index in (10, 12):
+            if self.page == HOME_PAGE:
+                self.go_page(PAGE_ORDER[-1] if ev.index == 10 else PAGE_ORDER[0])
+            else:
+                step = -1 if ev.index == 10 else 1
+                self.go_page(PAGE_ORDER[(PAGE_ORDER.index(self.page) + step) % len(PAGE_ORDER)])
         elif self.page == 3 and ev.index >= 13:  # 작업 현황의 넓은 칸 = 워크트리 버튼
             self.page = WT_PAGE
             self.render()
@@ -347,34 +326,20 @@ class Dashboard:
             self.on_worktree_press(ev.index, held)
         elif self.page == 3 and ev.index < 10:
             self.on_studio_press(ev.index)
-        elif self.page == 5 and (ev.index < 10 or ev.index >= 13):  # 넓은 타이머 칸(13·14)도 조작 가능
-            self.on_pomodoro_press(ev.index, held)
         elif self.page == 1 and ev.index == 8 and (self.studio.attention or self.studio.done):  # 요약 스튜디오 칸: 알림 있는 곳으로
             alerts = [w for w in self.studio.workspaces if w.attention] or [w for w in self.studio.workspaces if w.done]
             self.focus_ws(alerts[0])
-        elif self.page == HOME_PAGE and ev.index < 10:  # 홈 바로가기
-            items = self.home_items()
-            if self.home_pick:  # 어항 고르기 화면: 1번 칸 = 물멍, 3번 칸 = 불멍, 그 밖 = 돌아가기
-                self.home_pick = False
-                pick = {0: "aqua", 1: "fire", 3: "rain", 4: "beach"}.get(ev.index % 5)
-                if pick:
-                    self.go_page(AQUA_PAGE, kind=pick)
-                else:
-                    self.render()
-            elif ev.index < len(items):
-                pg = items[ev.index][0]
-                if pg < 0:  # 더보기 / 처음으로
-                    self.home_more = pg == -1
-                    self.render()
-                elif pg == AQUA_PAGE:
-                    self.home_pick = True
-                    self.render()
-                else:
-                    self.go_page(pg)
-        elif self.page == HOME_PAGE and ev.index >= 13:  # 홈 넓은 칸 짧게: 다음 업데이트 내용
-            if held < updater.HOLD_SEC:
-                self.home_note_page += 1
-                self.render()
+        elif self.page == SCENE_PICKER_PAGE and ev.index < 10:
+            kind = {0: "aqua", 1: "fire", 3: "rain", 4: "beach"}.get(ev.index % 5)
+            if kind:
+                self.enter_aquarium(saver=False, kind=kind)
+            else:
+                self.go_page(HOME_PAGE)
+        elif self.page == HOME_PAGE and ev.index < 10:
+            if ev.index + 1 in HOME_ITEMS:
+                self.go_page(ev.index + 1)
+        elif self.page == HOME_PAGE and ev.index >= 13:
+            self.poll_weather(force=True)
         elif self.page in CLOCK_PAGES and ev.index >= 13:  # 시계 넓은 칸 짧게: 업데이트 안내
             st = updater.status()
             if st["behind"] and held < updater.HOLD_SEC:
@@ -385,35 +350,24 @@ class Dashboard:
                 self.pool.submit(updater.check, True)
         elif self.page == PARCEL_PAGE and (ev.index < 10 or ev.index >= 13):
             self.on_parcel_press(ev.index, held)
-        elif self.page == 6 and ev.index < 10:  # 히트맵 칸: HeatTab 새 탭
-            self.pool.submit(market.open_heattab)
-        elif self.page == 6 and ev.index == 11 and held < LONG_PRESS:  # 히트맵: 가운데 짧게 = 보기 전환
-            self.market_view = (self.market_view + 1) % len(market.VIEWS)
-            self.market_quotes = None
-            self.render()
-            self.pool.submit(self.refresh_market)
         elif ev.index == 11:
             if held >= LONG_PRESS:  # 길게: 밝기 순환
                 self.brightness_idx = (self.brightness_idx + 1) % len(BRIGHTNESS_STEPS)
                 self.deck.set_brightness(self.brightness)
                 self.render()
             else:  # 짧게: 홈(바로가기)으로 + 즉시 갱신 (멍때리기 고르기 화면에서도 홈으로)
-                if self.page != HOME_PAGE or self.home_pick:
-                    self.home_pick = False
+                if self.page != HOME_PAGE:
                     self.go_page(HOME_PAGE)
+                else:
+                    self.poll_weather(force=True)
                 self.fetch_now.set()
 
     # ---- 인트로 · 홈 ----
-    def go_page(self, page: int, kind: str | None = None) -> None:
-        if page == AQUA_PAGE:
-            self.enter_aquarium(saver=False, kind=kind)
-            return
+    def go_page(self, page: int) -> None:
         self.page = page
-        if page == HOME_PAGE:
-            self.home_note_page = 0
         self.render()
-        if page == 6:
-            self.pool.submit(self.refresh_market)
+        if page == 4 and WINDOWS_PC:
+            self.poll_pc()
         if page == WT_PAGE:
             self.pool.submit(self.refresh_worktrees)
 
@@ -426,28 +380,30 @@ class Dashboard:
             return False
         return col < len(self.llms) and self.llms[col].login
 
-    def home_items(self) -> list[tuple[int, str, str, str, str]]:
-        """(페이지, 이름, 설명, 아이콘, 색)"""
-        items = [(1, "요약", "한도·작업", "chart", "#7aa2f7"), (2, "한도", "LLM 상세", "hourglass", "#bb9af7"),
-                 (3, "작업 현황", "에이전트", "robot", "#9ece6a"), (4, "머신", "CPU·디스크", "computer", "#73daca"),
-                 (5, "뽀모도로", "집중 타이머", "tomato", "#f7768e"), (6, "주식", "히트맵", "stocks", "#e0af68"),
-                 (GAME_PAGE, "게임", "8종", "gamepad", "#ff9e64")]
-        if PARCELS_ON:
-            items.append((PARCEL_PAGE, "택배", "도착 예상", "parcel", "#ff9e64"))
-        items.append((AQUA_PAGE, "어항", "물멍 · 불멍 · 비 · 바다", "fish", "#7dcfff"))
-        items.append((PRES_PAGE, "발표", "슬라이드 · 타이머 · 녹음", "bell", "#e0af68"))
-        if short := shortcuts.home_item(SHORT_PAGE):
-            items.append(short)
-        items += self.home_extra
-        if len(items) <= 10:
-            return items
-        more, back = (-1, "더보기", "다음 바로가기", "sparkle", "#565f89"), (-2, "처음으로", "첫 바로가기", "home", "#565f89")
-        return items[9:] + [back] if self.home_more else items[:9] + [more]
+    def poll_weather(self, force: bool = False) -> None:
+        if not HOME_WEATHER or (not force and time.monotonic() < self.weather_due):
+            return
+        if self.weather_poll is not None and not self.weather_poll.done():
+            return
+
+        def refresh() -> None:
+            try:
+                self.weather = weather.fetch(HOME_WEATHER)
+                self.weather_failed = False
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.weather_failed = True
+                print(f"{datetime.now():%H:%M:%S} weather: {exc}", flush=True)
+            self.weather_due = time.monotonic() + (60 if self.weather_failed else 600)
+            if self.page == HOME_PAGE:
+                self.render()
+
+        self.weather_poll = self.pool.submit(refresh)
 
     def render_home(self) -> None:
         if not self.deck.connected.is_set():
             return
-        if self.home_pick:  # 물멍 / 불멍 고르기: 세로 두 칸짜리 큰 단추 두 개
+        navs = nav(self.page, PAGES, self.brightness, ("홈", f"길게: 밝기 {self.brightness}"))
+        if self.page == SCENE_PICKER_PAGE:
             body = {i: Button(bg="#101118") for i in range(10)}
             for col, (title, sub, icon, color) in ((0, ("물멍", "어항 · 물소리", "fish", "#7dcfff")),
                                                    (1, ("불멍", "벽난로 · 장작", "fire", "#ff7a3c")),
@@ -456,29 +412,15 @@ class Dashboard:
                 body[col] = Button(image=intro.shortcut_tile(title, sub, icon, color))
                 body[col + 5] = Button(image=intro.shortcut_tile(title, sub, icon, color))
             small = render_message("멍때리기", ["물멍 · 불멍 · 비멍 · 바다 중에 골라요", "가운데 칸: 돌아가기"], "#7dcfff")
-            navs = nav(self.page, PAGES, self.brightness, ("홈", f"길게: 밝기 {self.brightness}"))
-            try:
-                self.deck.set_buttons({**body, **navs}, small_png=small)
-            except Exception as e:
-                print(f"{datetime.now():%H:%M:%S} home render error: {e}", flush=True)
-            return
-        body = {}
-        items = self.home_items()
-        for i in range(10):
-            if i < len(items):
-                _, title, sub, icon, color = items[i]
-                body[i] = Button(image=intro.shortcut_tile(title, sub, icon, color))
-            else:
-                body[i] = Button(bg="#16161e")
-        st = updater.status()
-        small = intro.home_wide(self.home_notes, self.home_fresh, intro.incoming() if st["behind"] else [],
-                                st["behind"], self.home_note_page)
-        if self.wt_msg and time.time() < self.wt_msg[3]:
-            small = render_message(*self.wt_msg[:3])
-        navs = nav(self.page, PAGES, self.brightness, ("홈", f"길게: 밝기 {self.brightness}"))
-        navs[11] = Button(header="홈", title="갱신", sub=f"길게: 밝기 {self.brightness}", bg="#1f2233", accent="#565f89")
+        else:
+            body = {i: Button(bg="#16161e") for i in range(10)}
+            for page, item in HOME_ITEMS.items():
+                body[page - 1] = Button(image=intro.shortcut_tile(*item))
+            small = weather.render(HOME_WEATHER["name"], self.weather, self.weather_failed) if HOME_WEATHER else render_clock()
+            navs[11] = Button(header="홈", title="갱신", sub=f"길게: 밝기 {self.brightness}", bg="#1f2233", accent="#565f89")
         try:
             self.deck.set_buttons({**body, **navs}, small_png=small)
+            self.rendered_minute = datetime.now().strftime("%H:%M")
         except Exception as e:
             print(f"{datetime.now():%H:%M:%S} home render error: {e}", flush=True)
 
@@ -487,7 +429,6 @@ class Dashboard:
         if not self.deck.connected.is_set():
             self.page = HOME_PAGE
             return
-        self.home_notes, self.home_fresh = intro.whats_new(), intro.is_new()
         self.intro_on, self.intro_skip = True, False
         sub = intro.version_text()
         play("intro")
@@ -503,7 +444,6 @@ class Dashboard:
             print(f"intro error: {e}", flush=True)
         self.intro_on = False
         self.page = HOME_PAGE
-        intro.mark_seen()  # 다음에 켤 때는 이번 이후 바뀐 것만 '새로 바뀐 것'으로
         self.render()
 
     # ---- 택배 ----
@@ -580,6 +520,18 @@ class Dashboard:
         if self.wt_armed and time.time() < self.wt_armed[2]:
             return self.wt_armed[0], self.wt_armed[1]
         return None, None
+
+    def poll_pc(self) -> None:
+        # CPU 표본을 모으는 1초 동안에도 버튼 입력과 화면 갱신은 계속한다.
+        if self.pc_poll is not None and not self.pc_poll.done():
+            return
+
+        def refresh() -> None:
+            self.machines = machine_stats()
+            if self.page == 4:
+                self.render()
+
+        self.pc_poll = self.pool.submit(refresh)
 
     # ---- 기기 상세(하위 페이지) ----
     def refresh_mole(self) -> None:
@@ -722,12 +674,12 @@ class Dashboard:
 
     def leave_aquarium(self, to: int | None = None) -> None:
         """나가기: 화면보호기로 들어왔으면 원래 페이지로, 직접 들어왔으면 멍때리기 고르기 화면으로."""
-        if to:
+        if to is not None:
             self.page = to
         elif self.saver_from is not None:
             self.page = self.saver_from
         else:
-            self.page, self.home_pick = HOME_PAGE, True
+            self.page = SCENE_PICKER_PAGE
         self.saver_from = None
         self.render()
 
@@ -739,64 +691,6 @@ class Dashboard:
             self.render()
             time.sleep(max(0.0, 1 / AQUA_FPS - (time.time() - t0)))
         ambient.stop()  # 페이지를 떠나면 배경음도 끝
-
-    # ---- 게임 (7페이지) ----
-    def ensure_game_loop(self) -> None:
-        if not (self.game_thread and self.game_thread.is_alive()):
-            self.game_thread = threading.Thread(target=self.game_loop, daemon=True)
-            self.game_thread.start()
-
-    def game_loop(self) -> None:
-        """게임 중에는 짧은 간격으로 시간을 진행하고, 화면이 바뀔 때만 다시 보낸다."""
-        last = None
-        while self.page == GAME_PAGE and self.games.active and not self.stop.is_set():
-            self.games.tick()
-            key = (tuple(self.games.tiles().items()), self.games.wide_key())
-            if key != last:
-                last = key
-                self.render_game()
-            time.sleep(GAME_TICK)
-        if self.page == GAME_PAGE:
-            self.render_game()  # 끝 화면
-
-    def render_game(self) -> None:
-        with self.render_lock:
-            try:
-                t0 = time.time()
-                body = {i: Button(image=p) for i, p in self.games.tiles().items()}
-                middle = ("메뉴", "게임 그만") if self.games.mode != "menu" else None
-                self.deck.set_buttons({**nav(GAME_PAGE, PAGES, self.brightness, middle), **body},  # 게임이 아래 줄까지 그리면 그걸 쓴다
-                                      small_png=self.games.wide())
-                if time.time() - t0 > 0.4:  # 느린 장면 기록 (버벅임 진단용)
-                    print(f"{datetime.now():%H:%M:%S} slow game frame {self.games.mode}: {time.time() - t0:.2f}s", flush=True)
-            except Exception as e:
-                print(f"{datetime.now():%H:%M:%S} game render error: {e}", flush=True)
-
-    # ---- 주식 히트맵(6페이지) ----
-    def refresh_market(self) -> None:
-        if not market.MARKET_ENABLED:
-            return
-        view = market.VIEWS[self.market_view]
-        self.market_quotes = market.view_data(view)
-        self.market_idx = market.indices()
-        self.market_breadth = market.breadth()
-        if self.page == 6:
-            self.render()
-
-    # ---- 뽀모도로(5페이지) ----
-    def on_pomodoro_press(self, idx: int, held: float) -> None:
-        if self.pomo.state == "setup":
-            if idx < len(PRESETS):
-                self.pomo.start(PRESETS[idx])
-        elif self.pomo.state == "done":
-            self.pomo.reset()
-        elif self.pomo.state == "paused" and idx == 9:  # 일시정지 화면의 '취소' 칸
-            self.pomo.reset()
-        elif held >= LONG_PRESS:  # 길게: 취소 (장치가 지원하면)
-            self.pomo.reset()
-        else:  # 짧게: 일시정지/재개
-            self.pomo.toggle_pause()
-        self.render()
 
     # ---- 작업 현황(3페이지) ----
     def raw_tower(self) -> Workspace | None:
@@ -854,6 +748,17 @@ class Dashboard:
         step = count + 1 if name == ws.name and time.time() - at < REPEAT_WINDOW else 0
         self.last_focus = (ws.name, step, time.time())
         self.row_lock_until = time.time() + REPEAT_WINDOW  # 반복 누름 동안 칸 위치 고정
+        if self.raw_studio.source == "hooks" and ws.done_terms and not ws.attention_terms:
+            # 한 프로젝트의 완료가 여러 개면 이번에 연 채팅만 확인 처리한다.
+            term = ws.done_terms[0]
+            url = codex_chat_url(term)
+            if url:
+                if open_target(url):
+                    with self._studio_lock:
+                        self.acked.update(alert_keys_for_terms(self.studio, [term]))
+                        self.set_studio(self.raw_studio)
+                    self.render()
+                return
         # 원본 상태 기준으로 이 스페이스 알림을 확인 처리 → 깜빡임 즉시 끄기
         with self._studio_lock:
             raw = next((w for w in self.raw_studio.workspaces if w.name == ws.name), ws)
@@ -905,12 +810,9 @@ class Dashboard:
         today = sum(1 for p in self.parcels if p.stage < parcels.STAGE["도착"] and p.days_left() == 0)
         if today:
             chips.append((f"택배 오늘 {today}", "#ff9e64"))
-        if self.pomo.state in ("running", "paused"):  # 타이머 진행 중이면 다른 페이지 시계에도 표시
-            chips.append((f"집중 {int(self.pomo.remaining() // 60) + 1}분", "#f7768e"))
-        else:
-            ranked = sorted((m for m in self.llms if m.binding()), key=lambda m: m.binding().remaining, reverse=True)
-            if ranked:
-                chips.append((f"추천 {ranked[0].name}", "#9ece6a"))
+        ranked = sorted((m for m in self.llms if m.binding()), key=lambda m: m.binding().remaining, reverse=True)
+        if ranked:
+            chips.append((f"추천 {ranked[0].name}", "#9ece6a"))
         return chips
 
     def render(self) -> None:
@@ -918,31 +820,9 @@ class Dashboard:
             return
         if self.intro_on:
             return
-        if self.page == HOME_PAGE:
+        if self.page in (HOME_PAGE, SCENE_PICKER_PAGE):
             with self.render_lock:
                 self.render_home()
-            return
-        if self.page == GAME_PAGE:
-            self.render_game()
-            return
-        if self.page == PRES_PAGE:
-            with self.render_lock:
-                navs = nav(self.page, PAGES, self.brightness, ("발표", "◀ ▶ 홈으로"))
-                navs[11] = Button(header="발표", title="홈", sub="◀ ▶ 홈으로", bg="#24283b", accent="#565f89")
-                try:
-                    self.deck.set_buttons({**present.page(self.pres), **navs}, small_png=present.wide(self.pres, self.pres_app))
-                except Exception as e:
-                    print(f"{datetime.now():%H:%M:%S} present render error: {e}", flush=True)
-            return
-        if self.page == SHORT_PAGE:
-            with self.render_lock:
-                navs = nav(self.page, PAGES, self.brightness, ("홈", "◀ ▶ 홈으로"))
-                navs[11] = Button(header=shortcuts.title(), title="홈", sub="◀ ▶ 홈으로", bg="#24283b", accent="#565f89",
-                                  raw_header=True)
-                try:
-                    self.deck.set_buttons({**shortcuts.page(), **navs}, small_png=shortcuts.wide())
-                except Exception as e:
-                    print(f"{datetime.now():%H:%M:%S} shortcuts render error: {e}", flush=True)
             return
         with self.render_lock:
             now = datetime.now(timezone.utc)
@@ -965,17 +845,17 @@ class Dashboard:
                 return
             if self.page == 1:
                 body = page_summary(self.llms, self.studio, now, self.blink_on)
+            elif self.page == 2 and CODEX_STATS:
+                body = page_codex(self.llms, self.codex_log, now)
             elif self.page == 2:
                 body = page_grid(self.llms, now, [(n, c, d) for k, n, c in WEB_CREDITS if (d := web_credits.load(k))])
             elif self.page == 3:
                 body = page_studio(self.studio, self.blink_on, self.studio_row(), self.tower_meta)
+            elif self.page == 4 and WINDOWS_PC:
+                body, self.pc_targets = page_windows_pc(self.machines[0] if self.machines else None)
             elif self.page == 4:
                 dry = {n: dryrun_info(h) for n, h in MOLE_HOSTS.items()}
                 body = page_machines(self.machines, now, self.mole, dry)
-            elif self.page == 5:
-                body = page_pomodoro(self.pomo, self.blink_on)
-            elif self.page == 6:
-                body = page_market(market.VIEWS[self.market_view], self.market_quotes)
             elif self.page == DEV_PAGE:
                 name, host = MACHINES[self.device_idx][0], MOLE_HOSTS.get(MACHINES[self.device_idx][0])
                 m = next((x for x in self.machines if x.name == name), None)
@@ -985,13 +865,7 @@ class Dashboard:
             else:
                 body = page_worktrees(self.wts, *self.armed_now())
             try:
-                if self.page == 5:
-                    small = render_timer(self.pomo.remaining(), self.pomo.state,
-                                         self.pomo.end_at if self.pomo.state == "running" else None)
-                elif self.page == 6:
-                    small = render_market(self.market_idx or market.indices(), self.market_breadth,
-                                          market.VIEW_LABEL[market.VIEWS[self.market_view]])
-                elif self.page == 3:  # 시계 대신 워크트리 요약 (누르면 워크트리 페이지)
+                if self.page == 3:
                     small = render_worktree_summary(self.wts)
                 elif self.page == DEV_PAGE:
                     if self.wt_msg and time.time() < self.wt_msg[3]:
@@ -1015,9 +889,6 @@ class Dashboard:
                     navs = nav_worktrees(self.brightness)
                 elif self.page == DEV_PAGE:
                     navs = nav_device(self.brightness)
-                elif self.page == 6:
-                    nxt = market.VIEW_LABEL[market.VIEWS[(self.market_view + 1) % len(market.VIEWS)]]
-                    navs = nav(self.page, PAGES, self.brightness, ("보기", f"→ {nxt}"))
                 else:
                     navs = nav(self.page, PAGES, self.brightness)
                 self.deck.set_buttons({**body, **navs}, small_png=small)
@@ -1041,17 +912,16 @@ class Dashboard:
 
     def fetch(self) -> None:
         try:
-            if time.time() - self.machines_at >= MACHINE_POLL_SEC or self.page == 4:
+            if not WINDOWS_PC and (time.time() - self.machines_at >= MACHINE_POLL_SEC or self.page == 4):
                 self.machines = machine_stats(self.pool)
                 self.machines_at = time.time()
             if time.time() - self.wts_at >= WT_POLL_SEC:
                 self.pool.submit(self.refresh_worktrees)
-            if self.page == 6:
-                self.pool.submit(self.refresh_market)
+            self.poll_weather()
             if PARCELS_ON and parcels_import.PROFILE.exists() and time.time() - self.parcels_import_at > 3 * 3600:
                 self.parcels_import_at = time.time()  # 3시간마다 알리 주문 다시 가져오기 (전용 프로필로 화면 없이)
                 self.pool.submit(self.import_parcels)
-            if WEB_CREDITS and time.time() - self.credits_at > web_credits.POLL_SEC:
+            if not CODEX_STATS and WEB_CREDITS and time.time() - self.credits_at > web_credits.POLL_SEC:
                 self.credits_at = time.time()  # 30분마다 Flow·Higgsfield 크레딧 (전용 프로필로 화면 없이)
                 self.pool.submit(self.refresh_credits)
             if PARCELS_ON and (time.time() - self.parcels_at > parcels.POLL_SEC or
@@ -1061,11 +931,13 @@ class Dashboard:
             if self.page == DEV_PAGE:
                 self.machines = machine_stats(self.pool)
                 self.pool.submit(self.refresh_device)
-            elif time.time() - self.mole_at >= MACHINE_POLL_SEC:
+            elif not WINDOWS_PC and MOLE_HOSTS and time.time() - self.mole_at >= MACHINE_POLL_SEC:
                 self.pool.submit(self.refresh_mole)
             self.poll_studio(start=True)
             f_meta = self.pool.submit(tower_meta)  # 60초 캐시
-            self.llms = collect_llms(self.pool)
+            codex_log = codex_usage() if CODEX_STATS else None
+            self.llms = collect_llms(self.pool, codex_log)
+            self.codex_log = codex_log
             self.poll_studio(start=False)
             self.tower_meta = f_meta.result()
         except Exception as e:  # 수집 실패해도 데몬은 계속
@@ -1077,6 +949,7 @@ class Dashboard:
         self.deck.set_small_window(mode=SMALL_BACKGROUND)  # 넓은 칸 = 커스텀 시계 이미지
         print(t("D200 대시보드 시작 (Ctrl+C 로 종료)", "D200 dashboard started (Ctrl+C to quit)"), flush=True)
         updater.start_background()
+        self.poll_weather()
         self.play_intro()
         while not self.stop.is_set() and not self.deck.disconnected.is_set():
             self.fetch()
@@ -1086,34 +959,25 @@ class Dashboard:
                 if self.fetch_now.wait(1) or self.stop.is_set() or self.deck.disconnected.is_set():
                     break
                 dirty = self.poll_studio(start=sec % STUDIO_POLL_SEC == STUDIO_POLL_SEC - 1)
+                if WINDOWS_PC and self.page == 4 and sec % PC_POLL_SEC == 0:
+                    self.poll_pc()
                 # 깜빡이는 칸이 있을 때만: 그 세션 탭을 보고 있으면 확인 처리 (백그라운드, 화면 갱신을 막지 않게)
                 if SEEN_ACK and sec % SEEN_POLL_SEC == 0:
                     with self._studio_lock:
                         if not self.seen_busy and (self.studio.attention or self.studio.done):
                             self.seen_busy = True
                             self.pool.submit(self.ack_seen)
-                if self.pomo.check_finished():  # 타이머 끝: 알림 + 5페이지로
-                    notify_done(self.pomo.duration / 60)
-                    self.page, dirty = 5, True
-                if self.page == 5 and self.pomo.state == "running":
-                    dirty = True  # 매초 남은 시간·칸 갱신
-                if self.page == PRES_PAGE and (self.pres.active() or self.pres.msg):
-                    dirty = True  # 발표 타이머·녹음 시간 매초 갱신
-                if (self.page == 5 and self.pomo.state == "done") or \
-                        ((self.studio.attention or self.studio.done) and self.page in (1, 3)):
+                if (self.studio.attention or self.studio.done) and self.page in (1, 3):
                     self.blink_on, dirty = not self.blink_on, True
                 elif self.blink_on:
                     self.blink_on, dirty = False, True
                 # 화면보호기: 오래 입력이 없으면 어항, 알림이 생기면 빠져나오기
-                alert = self.studio.attention or self.studio.done or self.pomo.state == "done"
+                alert = self.studio.attention or self.studio.done
                 if self.page == AQUA_PAGE:
                     if alert and self.saver_from is not None:
-                        self.leave_aquarium(5 if self.pomo.state == "done" else 3)
+                        self.leave_aquarium(3)
                     continue
-                if self.page == GAME_PAGE and self.games.active:
-                    continue  # 게임 중엔 화면보호기·주기 갱신 없음
-                if self.saver_sec and not alert and not self.pres.active() \
-                        and time.time() - self.last_input > self.saver_sec:  # 발표 중엔 화면보호기 없음
+                if self.saver_sec and not alert and time.time() - self.last_input > self.saver_sec:
                     self.enter_aquarium(saver=True)
                     continue
                 # 워크트리: 확인 대기·결과 메시지가 만료되면 원래 화면으로
@@ -1122,7 +986,7 @@ class Dashboard:
                 if self.dev_armed and time.time() >= self.dev_armed[2]:
                     self.dev_armed, dirty = None, dirty or self.page == DEV_PAGE
                 if self.wt_msg and time.time() >= self.wt_msg[3]:
-                    self.wt_msg, dirty = None, dirty or self.page in (WT_PAGE, DEV_PAGE)
+                    self.wt_msg, dirty = None, dirty or self.page in (WT_PAGE, DEV_PAGE, 2, 4)
                 if dirty or datetime.now().strftime("%H:%M") != self.rendered_minute:
                     self.render()
             self.fetch_now.clear()

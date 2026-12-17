@@ -760,7 +760,9 @@ def _windows_stats() -> dict:
     k32.GetTickCount64.restype = ctypes.c_ulonglong
     boot = time.time() - k32.GetTickCount64() / 1000
 
-    volumes = []  # 시스템 드라이브 말고 100GB 이상인 드라이브 (macOS 의 /Volumes 외장 볼륨에 해당)
+    # 시스템 드라이브를 먼저 표시한다. 같은 볼륨 이름도 드라이브 문자로 구분한다.
+    volumes = [{"name": sysdrive[:2], "root": sysdrive, "total_kb": du.total // 1024,
+                "avail_kb": du.free // 1024}]
     mask = k32.GetLogicalDrives()
     for i in range(26):
         if not mask & (1 << i):
@@ -772,11 +774,12 @@ def _windows_stats() -> dict:
             u = shutil.disk_usage(root)
         except OSError:
             continue
-        if u.total < 100 * 1024**3:
+        if not u.total:
             continue
         label = ctypes.create_unicode_buffer(261)
         k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0)
-        volumes.append({"name": label.value or root[:2], "total_kb": u.total // 1024, "avail_kb": u.free // 1024})
+        volumes.append({"name": label.value or root[:2], "root": root,
+                        "total_kb": u.total // 1024, "avail_kb": u.free // 1024})
 
     return {"ncpu": os.cpu_count() or 1, "cpu": round(cpu, 1), "mem": mem.ullTotalPhys,
             "mem_free_pct": 100 - mem.dwMemoryLoad, "disk_total_kb": du.total // 1024,

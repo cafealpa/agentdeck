@@ -202,6 +202,44 @@ class HookScanTest(unittest.TestCase):
 
 @unittest.skipUnless(pc.IS_WINDOWS, "Windows only")
 class WindowsHookTest(unittest.TestCase):
+    def test_done_button_opens_latest_unread_codex_chat(self):
+        import dashboard
+        import hook_agents
+
+        older = "00000000-0000-4000-8000-000000000001"
+        newer = "00000000-0000-4000-8000-000000000002"
+        records = [dict(id="codex-" + tid, session=tid, project="demo", platform="win32",
+                        app="chatgpt", agent="codex", status="done", updated=i)
+                   for i, tid in enumerate((older, newer), 1)]
+        deck = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        deck._studio_lock = dashboard.threading.RLock()
+        deck.acked = set()
+        deck.last_focus = ("", 0, 0)
+        deck.row_lock_until = 0
+        deck.row_names = []
+        deck.render = mock.Mock()
+        with mock.patch.object(hook_agents, "_scan", return_value=records), \
+                mock.patch.object(hook_agents, "_sessions", {}), mock.patch.object(dashboard, "open_target") as launch:
+            deck.set_studio(hook_agents.state([None]))
+            launch.return_value = False
+            deck.on_studio_press(0)
+            self.assertEqual(deck.studio.done, 2)
+            launch.return_value = True
+            deck.on_studio_press(0)
+            launch.assert_called_with("codex://threads/" + newer)
+            self.assertEqual(deck.studio.done, 1)
+            deck.on_studio_press(0)
+            launch.assert_called_with("codex://threads/" + older)
+            self.assertEqual(deck.studio.done, 0)
+
+            records[1].update(turn_id="next-turn", updated=3)
+            refreshed = hook_agents.state([None])
+            self.assertNotEqual(dashboard.signature(deck.raw_studio), dashboard.signature(refreshed))
+            deck.set_studio(refreshed)
+            self.assertEqual(deck.studio.done, 1)
+            deck.on_studio_press(0)
+            launch.assert_called_with("codex://threads/" + newer)
+
     def test_lineage_skips_shells(self):
         """python → cmd → python(훅) 처럼 셸을 거쳐도 셸이 아닌 조상을 에이전트로 고른다."""
         script = Path(tempfile.mkdtemp()) / "lineage.py"
@@ -221,6 +259,7 @@ class WindowsHookTest(unittest.TestCase):
 
         procs = {
             # Codex 데스크톱 앱: codex.exe → ChatGPT.exe(창 없음) → ChatGPT.exe(창) → sihost
+            9: (10, "codex-computer-use.exe"),
             10: (11, "codex.exe"), 11: (12, "chatgpt.exe"), 12: (13, "chatgpt.exe"), 13: (14, "sihost.exe"),
             14: (0, "svchost.exe"),
             # 탐색기에서 띄운 셸: 탐색기 창으로 가면 안 된다
@@ -231,7 +270,8 @@ class WindowsHookTest(unittest.TestCase):
             40: (0, "codex.exe"),
         }
         wins = {12, 22, 32}
-        cases = {10: (10, "codex.exe", 12, "chatgpt"), 20: (20, "claude.exe", 0, ""),
+        cases = {9: (10, "codex.exe", 12, "chatgpt"), 10: (10, "codex.exe", 12, "chatgpt"),
+                 20: (20, "claude.exe", 0, ""),
                  30: (30, "claude.exe", 32, "terminal"), 40: (40, "codex.exe", 0, "")}
         for start, want in cases.items():
             asked = []

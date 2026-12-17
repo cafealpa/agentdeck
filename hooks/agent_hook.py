@@ -397,7 +397,7 @@ def codex(argv: list[str]) -> None:
     if d.get("type") == "agent-turn-complete":
         session = d.get("thread-id") or d.get("turn-id") or "unknown"
         rec = _base("codex", session, d.get("cwd") or os.getcwd())
-        rec.update(status="done", event="agent-turn-complete")
+        rec.update(status="done", event="agent-turn-complete", thread_id=d.get("thread-id"), turn_id=d.get("turn-id"))
         if IS_WINDOWS and d.get("thread-id"):
             title = _codex_title(d["thread-id"])
             if title:

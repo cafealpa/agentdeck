@@ -4,19 +4,21 @@
   - 버튼 10/12 로 페이지 넘김, 11 은 즉시 갱신(길게 누르면 밝기 등 추후 확장)
 
 페이지 1 · 요약      : LLM 당 한 칸(남은 % + 5H/주간 미니 게이지), 페이스, 추천, 스튜디오 요약
-페이지 2 · 한도 그리드 : 열=LLM, 1줄=5H, 2줄=주간 (2줄 구성)
+페이지 2 · Codex 통계 또는 한도 그리드
 페이지 3 · 스튜디오    : Herdr 스튜디오 프로젝트/에이전트 현황
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from d200 import Button
+from i18n import t
 from machines import MachineStat, Volume, external_drives
 from remote_herdr import TOWER_SPACE, Member, StudioState, TowerMeta, Workspace, child_kinds, tower_split
-from usage import until
+from usage import CodexUsage, human, until
 
 BG = "#16161e"
 NAV_BG = "#24283b"
@@ -230,6 +232,71 @@ def page_summary(llms: list[LLM], studio: StudioState, now: datetime, blink_on: 
     return p
 
 
+# ---------- 페이지 2: Codex 통계 ----------
+def codex_token_rows(log: CodexUsage) -> list[tuple[str, int, str]]:
+    cached = pct(log.today_cached / log.today_input) if log.today_input else "—"
+    return [
+        (t("오늘 토큰", "Today"), log.today_tokens, t("캐시 포함", "Incl. cache")),
+        (t("최근 7일", "Last 7 days"), log.week_tokens, t("일평균 ", "Avg/day ") + human(log.week_tokens / 7)),
+        (t("오늘 입력", "Input today"), log.today_input, t("캐시 포함", "Incl. cache")),
+        (t("오늘 출력", "Output today"), log.today_output, t("추론 포함", "Incl. reasoning")),
+        (t("캐시 재사용", "Cached today"), log.today_cached, t("입력의 ", "Of input ") + cached),
+    ]
+
+
+def codex_projection(limit: Limit, now: datetime) -> Button:
+    """주간 경과 시간과 사용률로 초기화 전 소진 시각을 추정한다."""
+    header = t("소진 예상", "Runs out")
+    if limit.remaining == 0:
+        return Button(header=header, title=t("소진", "Empty"), sub=t("초기화 대기", "Await reset"), bg=BG, accent=RED)
+    elapsed = now - (limit.reset - limit.window)
+    used = 1 - limit.remaining
+    if elapsed < limit.window * 0.1 or used < 0.05:
+        return Button(header=header, title=t("집계 중", "Pending"), sub=t("표본 부족", "Low usage"), bg=BG, accent=DIM)
+    empty_at = limit.reset - limit.window + elapsed / used
+    if empty_at >= limit.reset:
+        return Button(header=header, title=t("여유", "On track"), sub=t("초기화까지", "Until reset"), bg=BG, accent=GREEN)
+    local = empty_at.astimezone()
+    return Button(header=header, title=local.strftime("%H:%M"), sub=local.strftime("%m/%d") + t(" 예상", " est."),
+                  bg=WARN_TINT[RED], accent=RED)
+
+
+def page_codex(llms: list[LLM], log: CodexUsage | None, now: datetime) -> dict[int, Button]:
+    model = next((m for m in llms if m.name == "CODEX"), None)
+    week = model.week if model else None
+    five = model.five if model else None
+    headers = [t("Codex 주간", "Codex week"), t("주간 초기화", "Weekly reset"),
+               t("사용 속도", "Pace"), t("소진 예상", "Runs out"), t("최근 한도 기록", "Last logged")]
+    buttons = {i: Button(header=h, title="—", sub=t("정보 없음", "No data"), bg=BG, accent=DIM)
+               for i, h in enumerate(headers)}
+    if week and week.remaining is not None and (not week.reset or week.reset > now):
+        buttons[0] = Button(header=headers[0], title=pct(week.remaining), sub=t("남은 한도", "Remaining"),
+                            bg=BG, accent=color_for(week.remaining), ratio=week.remaining)
+        if week.reset:
+            reset = week.reset.astimezone()
+            buttons[1] = Button(header=headers[1], title=reset.strftime("%H:%M"),
+                                sub=f"{reset:%m/%d} · {until(week.reset, now)}", bg=BG, accent="#7dcfff")
+            delta = pace(week, now)
+            tag, color = (t("빠름", "Fast"), RED) if delta > 10 else (t("적정", "Steady"), YELLOW)
+            if delta < -10:
+                tag, color = t("느림", "Slow"), GREEN
+            buttons[2] = Button(header=headers[2], title=tag, sub=t("시간 대비 ", "vs time ") + f"{delta:+.0f}%p",
+                                bg=BG, accent=color)
+            buttons[3] = codex_projection(week, now)
+    if five and five.remaining is not None and (not five.reset or five.reset > now):
+        buttons[4] = Button(header=t("5시간 잔여", "5h left"), title=pct(five.remaining),
+                            sub=t("초기화 ", "Reset ") + until(five.reset, now), bg=BG,
+                            accent=color_for(five.remaining), ratio=five.remaining)
+    elif log and log.updated:
+        stamp = log.updated.astimezone()
+        buttons[4] = Button(header=headers[4], title=stamp.strftime("%H:%M"), sub=stamp.strftime("%m/%d"),
+                            bg=BG, accent="#bb9af7")
+    for i, (label, count, note) in enumerate(codex_token_rows(log or CodexUsage()), 5):
+        buttons[i] = Button(header=label, title=human(count) if log else "—", sub=note if log else "",
+                            bg="#152331", accent="#73daca" if i < 7 else "#7aa2f7")
+    return buttons
+
+
 # ---------- 페이지 2: 한도 그리드 (열 = LLM, 1줄 5H, 2줄 주간) ----------
 def credit_tiles(name: str, color: str, d: dict, now: datetime) -> tuple[Button, Button]:
     """웹 크레딧 서비스(Flow, Higgsfield): 위 칸 = 남은 크레딧, 아래 칸 = 요금제와 마지막 확인 시각."""
@@ -388,6 +455,52 @@ def drive_tile(v: Volume) -> Button:
     return Button(header=v.name, title=fmt_gb(v.free_gb), sub=f"{v.machine} · {fmt_gb(v.total_gb)}",
                   bg=BG, accent=used_color(v.used_pct, 80, 90), ratio=1 - v.used_pct / 100,
                   border=RED if v.used_pct >= 90 else None)
+
+
+def format_uptime(uptime_days: float) -> str:
+    hours, minutes = divmod(int(uptime_days * 1440), 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return t(f"{days}일 {hours}시간", f"{days}d {hours}h")
+    if hours:
+        return t(f"{hours}시간 {minutes}분", f"{hours}h {minutes}m")
+    return t(f"{minutes}분", f"{minutes}m")
+
+
+def page_windows_pc(pc: MachineStat | None) -> tuple[dict[int, Button], dict[int, str]]:
+    """화면과 버튼 대상을 같은 측정값에서 만든다. 드라이브가 바뀌어도 표시한 경로만 연다."""
+    system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    targets = {0: os.path.join(system32, "Taskmgr.exe"), 1: os.path.join(system32, "resmon.exe"),
+               2: "ms-settings:about", 3: "ms-settings:storagesense",
+               4: "shell:RecycleBinFolder", 9: "shell:MyComputerFolder"}
+    buttons = {i: Button(bg=BG) for i in range(10)}
+    buttons[3] = Button(header="Windows", title=t("저장소", "Storage"), sub=t("공간 관리", "Settings"),
+                        bg=NAV_BG, accent="#7aa2f7")
+    buttons[4] = Button(header="Windows", title=t("휴지통", "Recycle Bin"), sub=t("내용 보기", "View files"),
+                        bg=NAV_BG, accent="#bb9af7")
+    buttons[9] = Button(header="Windows", title=t("내 PC", "This PC"), sub=t("모든 드라이브", "All drives"),
+                        bg=NAV_BG, accent="#73daca")
+    ready = pc is not None and pc.online
+    pending = t("측정 중", "Loading") if pc is None else "—"
+    buttons[0] = Button(header="CPU", title=f"{pc.cpu:.0f}%" if ready else pending,
+                        sub=t("작업 관리자", "Task Manager"), bg=BG,
+                        accent=used_color(pc.cpu, 70, 90) if ready else DIM, ratio=pc.cpu / 100 if ready else None)
+    buttons[1] = Button(header=f"RAM · {fmt_gb(pc.mem_gb)}" if ready else "RAM",
+                        title=f"{pc.mem_used:.0f}%" if ready else pending, sub=t("리소스 모니터", "Resource Monitor"),
+                        bg=BG, accent=used_color(pc.mem_used, 75, 90) if ready else DIM,
+                        ratio=pc.mem_used / 100 if ready else None)
+    uptime = format_uptime(pc.uptime_days) if ready else pending
+    buttons[2] = Button(header=t("가동 시간", "Uptime"), title=uptime, sub=t("시스템 정보", "System info"),
+                        bg=BG, accent="#7dcfff")
+    if ready:
+        for index, volume in enumerate(pc.volumes[:4], 5):
+            color = used_color(volume.used_pct, 80, 90)
+            buttons[index] = Button(header=f"{volume.root[:2]} · " + t("남은 용량", "Free"),
+                                    title=fmt_gb(volume.free_gb), sub=t("전체 ", "Total ") + fmt_gb(volume.total_gb),
+                                    bg=BG, accent=color, ratio=1 - volume.used_pct / 100,
+                                    border=RED if color == RED else None)
+            targets[index] = volume.root
+    return buttons, targets
 
 
 def page_machines(stats: list[MachineStat], now: datetime, mole: dict | None = None,

@@ -59,6 +59,9 @@ class CodexUsage:
     primary_window_min: int | None = None
     credits: str | None = None
     updated: datetime | None = None
+    today_input: int = 0
+    today_output: int = 0
+    today_cached: int = 0
 
 
 # 파일별 파싱 결과 캐시: path -> (mtime, size, records)
@@ -68,7 +71,14 @@ _remote_claude_cache: dict[str, tuple[float, dict | None]] = {}
 
 def _recent_files(pattern: str) -> list[str]:
     cutoff = time.time() - LOOKBACK_DAYS * 86400
-    return [f for f in glob.glob(pattern, recursive=True) if os.path.getmtime(f) >= cutoff]
+    files = []
+    for path in glob.iglob(pattern, recursive=True):
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                files.append(path)
+        except OSError:  # 수집 도중 보관 처리된 세션
+            continue
+    return files
 
 
 def _parse_cached(path: str, parser) -> list:
@@ -222,9 +232,10 @@ def claude_usage(now: datetime | None = None, hosts: list[str | None] | None = N
 
 
 def _parse_codex_file(path: str) -> list[tuple]:
-    """(ts, last_total_tokens, rate_limits) 목록."""
+    """같은 세션에서 한도만 갱신한 이벤트는 마지막 사용량을 다시 더하지 않는다."""
     out = []
-    with open(path, errors="ignore") as fp:
+    previous_total = None
+    with open(path, encoding="utf-8", errors="replace") as fp:
         for line in fp:
             if '"token_count"' not in line:
                 continue
@@ -236,24 +247,45 @@ def _parse_codex_file(path: str) -> list[tuple]:
             if p.get("type") != "token_count":
                 continue
             info = p.get("info") or {}
-            last = (info.get("last_token_usage") or {}).get("total_tokens", 0) or 0
-            out.append((_ts(d["timestamp"]), last, p.get("rate_limits")))
+            total = (info.get("total_token_usage") or {}).get("total_tokens")
+            last = info.get("last_token_usage") or {}
+            if total is not None:
+                if total == previous_total:
+                    last = {}
+                previous_total = total
+            try:
+                timestamp = _ts(d["timestamp"])
+            except (KeyError, ValueError):
+                continue
+            out.append((timestamp, last, p.get("rate_limits")))
     return out
 
 
 def codex_usage(now: datetime | None = None) -> CodexUsage:
     now = now or datetime.now(timezone.utc)
-    local_midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    local_midnight = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     week_start = now - timedelta(days=7)
     c = CodexUsage()
     latest_rl: tuple[datetime, dict] | None = None
     for f in _recent_files(CODEX_GLOB):
-        for ts, tokens, rl in _parse_cached(f, _parse_codex_file):
+        try:
+            records = _parse_cached(f, _parse_codex_file)
+        except OSError:
+            continue
+        for ts, last, rl in records:
+            if ts > now:
+                continue
+            tokens = last.get("total_tokens") or 0
             if ts >= week_start:
                 c.week_tokens += tokens
             if ts >= local_midnight:
                 c.today_tokens += tokens
-            if rl and (latest_rl is None or ts > latest_rl[0]):
+                c.today_input += last.get("input_tokens") or 0
+                c.today_output += last.get("output_tokens") or 0
+                c.today_cached += last.get("cached_input_tokens") or 0
+            if not rl or rl.get("limit_id") not in (None, "codex"):
+                continue
+            if (rl.get("primary") or rl.get("secondary")) and (latest_rl is None or ts > latest_rl[0]):
                 latest_rl = (ts, rl)
     if latest_rl:
         ts, rl = latest_rl

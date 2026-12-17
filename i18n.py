@@ -158,6 +158,7 @@ WORDS: list[tuple[str, str]] = sorted([
     ("에이전트", "agents"), ("CPU·디스크", "CPU · disk"), ("집중 타이머", "focus timer"), ("히트맵", "heatmap"),
     ("도착 예상", "ETA"), ("물멍 · 불멍 · 비 · 바다", "calm scenes"), ("멍때리기", "Chill"),
     ("물멍 · 불멍 · 비멍 · 바다 중에 골라요", "Pick aquarium · fire · rain · beach"), ("가운데 칸: 돌아가기", "middle: back"),
+    ("◀ ▶ 장면 선택", "◀ ▶ scenes"),
     ("어항 · 물소리", "aquarium · water"), ("벽난로 · 장작", "fireplace · crackle"), ("비 오는 창가", "rainy window"),
     ("노을 · 파도", "sunset · waves"), ("물멍", "Aquarium"), ("불멍", "Fire"), ("비멍", "Rain"), ("바다", "Beach"),
     ("작업 현황", "Agents"), ("뽀모도로", "Pomodoro"), ("어항", "Aquarium"), ("요약", "Summary"), ("머신", "Machines"),
